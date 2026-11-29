@@ -22,9 +22,18 @@ menu "COHI-Player"
             Beim Oeffnen eines Terminals setzt die USB-UART-Bruecke das Board meist zurueck.
             In diesem Fenster genuegt eine beliebige Taste, damit der Autoplay nicht anlaeuft.
 
+    config COHI_DEFAULT_DACBITS
+        int "Standard-DAC-Bits (8, 816 = 8 in 16 Bit, 10, 12, 14, 16)"
+        default 8
+        help
+            Format wie "DAC Bits" im COHIRADIAStreamer. Bestimmt, welche Datenpins ab dem Einschalten
+            (noch vor dem Lesen der SD-Karte) auf Stille gelegt werden (8 -> SD0..SD7, sonst SD0..SD15), und
+            ist der Startwert von "dacbits". Die Playlist-Direktive "#COHI dacbits=..." ueberschreibt ihn.
+            Ungueltige Werte werden wie 8 behandelt.
+
     config COHI_DEFAULT_OFFSET_BINARY
         bool "Standard: Offset-Binary-DAC (Stille = Mittencode 0x80 / 0x8000)"
-        default n
+        default y
         help
             Bestimmt den Pegel der Datenpins ab dem Einschalten (noch vor dem Lesen der SD-Karte)
             und den Startwert von "offset". Die Playlist-Direktive "#COHI offset=on|off" ueberschreibt ihn.

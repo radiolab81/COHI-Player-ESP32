@@ -12,8 +12,9 @@ int main(void)
     int fails = 0, cases = 0;
     struct { int bits, fast, N; } cfgs[] = {{8,0,4},{16,0,16},{8,0,20},{16,0,64},{8,1,4},{16,1,8},{8,1,16}};
     for (unsigned c = 0; c < sizeof cfgs / sizeof *cfgs; c++) {
-        sdr_dsp_cfg_t cfg = { cfgs[c].bits, c & 1, cfgs[c].fast ? cfgs[c].N/2 : cfgs[c].N/4,
-                              (uint32_t)(0.2371 * 4294967296.0), cfgs[c].fast };
+        sdr_dsp_cfg_t cfg = { .bits = cfgs[c].bits, .dac_bits = (c % 3 == 2 && cfgs[c].bits == 16) ? 12 : 0, .offset_binary = c & 1,
+                              .hold = cfgs[c].fast ? cfgs[c].N/2 : cfgs[c].N/4,
+                              .phase_inc = (uint32_t)(0.2371 * 4294967296.0), .fast = cfgs[c].fast };
         memset(&A, 0, sizeof A); memset(&B, 0, sizeof B);
         A.agc = B.agc = 1; A.manual_gain = B.manual_gain = 0.5f;
         sdr_dsp_init(&A, &cfg); sdr_dsp_init(&B, &cfg);

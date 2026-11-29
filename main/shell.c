@@ -1,6 +1,6 @@
 /*
  * shell.c - serielle Konsole (esp_console): ls, cd, pwd, play, stop, status, info,
- *           gain, width, offset, maxrate, mount, umount
+ *           gain, dacbits, width, offset, maxrate, cores, selftest, autoplay, mount, umount
  *
  * ESP-IDF kennt keinen Prozess-Arbeitsordner (chdir), daher wird "cwd" hier
  * selbst gefuehrt.  "/" ist die Wurzel der SD-Karte (= /sdcard im VFS).
@@ -12,6 +12,7 @@
 #include "wav_info.h"
 #include "sdr_plan.h"
 #include "version.h"
+#include "cohi_cfg.h"
 #include "autoplay.h"
 #include "sdr_dsp.h"
 #include "sdkconfig.h"
@@ -210,8 +211,9 @@ static int cmd_status(int argc, char **argv)
     bool agc; float mg; player_get_gain(&agc, &mg);
     printf("Version: %s (%s), gebaut %s\n", COHI_STAGE, COHI_VERSION, COHI_BUILD_DATE);
     printf("Board: %s\n", player_board_name());
-    printf("Einstellungen: width=%d Bit, offset=%s, gain=%s, maxrate=%.1f MHz, cores=%s\n", player_get_width(),
-           player_get_offset() ? "an (Offset-Binary)" : "aus (signed)",
+    printf("Einstellungen: dacbits=%s (%d-Bit-Bus), offset=%s, gain=%s, maxrate=%.1f MHz, cores=%s\n",
+           cohi_dacbits_name(player_get_dacbits()), player_get_width(),
+           player_get_offset() ? "an (Offset-Binary)" : "aus (Zweierkomplement)",
            agc ? "auto" : "manuell", player_get_maxrate() / 1e6,
            player_get_cores() == 0 ? "auto" : (player_get_cores() == 1 ? "1" : "2"));
     if (!s.playing) { printf("Player: %s\n", s.output_running ? "Stopp (Ausgang laeuft, Stille)" : "Stopp"); }
@@ -219,8 +221,8 @@ static int cmd_status(int argc, char **argv)
         printf("Player: spielt %s\n", s.file);
         if (s.pl_total > 1 || s.loop)
             printf("  Playlist '%s': Eintrag %d/%d%s, Durchlaeufe: %u\n", s.pl_name, s.pl_index, s.pl_total, s.loop ? ", Endlosschleife" : "", s.pl_passes);
-        printf("  fs=%u Hz, Shift=%.3f kHz, N=%d, PARLIO %.3f MHz %d Bit%s%s\n", (unsigned)s.fs, s.shift_hz / 1e3, s.n,
-               s.fs_out / 1e6, s.bits, s.exact ? "" : " [Bruchteiler]", s.alias ? " [ALIAS]" : "");
+        printf("  fs=%u Hz, Shift=%.3f kHz, N=%d, PARLIO %.3f MHz, dacbits=%s (%d-Bit-Bus)%s%s\n", (unsigned)s.fs, s.shift_hz / 1e3, s.n,
+               s.fs_out / 1e6, cohi_dacbits_name(s.dacbits), s.bits, s.exact ? "" : " [Bruchteiler]", s.alias ? " [ALIAS]" : "");
         double t = s.fs ? (double)s.pos_iq / s.fs : 0, tt = s.fs ? (double)s.total_iq / s.fs : 0;
         printf("  Position %.1f / %.1f s, Folgedatei: %s, Dateien: %u\n", t, tt, s.next[0] ? s.next : "(keine)", (unsigned)s.files_played);
         printf("  Vorsprung %.1f ms, Underruns %u, DSP-Last %.0f %% (Core 1), Gain %.2f, Eingangspeak %.2f\n",
@@ -243,15 +245,42 @@ static int cmd_gain(int argc, char **argv)
     return 0;
 }
 
+static void print_dacbits_info(int code)
+{
+    int n = cohi_dacbits_effective(code), bus = cohi_dacbits_bus(code);
+    if (bus == 8) printf("dacbits = 8: Bytes (8-Bit-Bus SD0..SD7), Vollaussteuerung +-127%s\n", player_get_offset() ? ", Offset-Binary (+128)" : ", Zweierkomplement");
+    else printf("dacbits = %s: 16-Bit-Bus (SD0..SD15), int16 im %s, unten buendig (Bits 0..%d), Vollaussteuerung +-%d%s\n",
+                cohi_dacbits_name(code), player_get_offset() ? "Offset-Binary" : "Zweierkomplement", n - 1, (1 << (n - 1)) - 1,
+                player_get_offset() ? " (+2^(N-1))" : "");
+}
+
+static int cmd_dacbits(int argc, char **argv)
+{
+    if (argc < 2) { print_dacbits_info(player_get_dacbits()); printf("Aufruf: dacbits 8|8in16|10|12|14|16 (wirkt ab naechstem play; wie 'DAC Bits' im COHIRADIAStreamer)\n"); return 0; }
+    int code = cohi_parse_dacbits(argv[1]);
+    if (!code) { printf("Aufruf: dacbits 8|8in16|10|12|14|16\n"); return 0; }
+    char why[96];
+    if (!player_width_ok(cohi_dacbits_bus(code), why, sizeof why)) {
+        printf("dacbits=%s braucht einen %d-Bit-Bus - auf diesem Board (%s) nicht moeglich: %s\n",
+               cohi_dacbits_name(code), cohi_dacbits_bus(code), player_board_name(), why);
+        return 0;
+    }
+    player_set_dacbits(code);
+    print_dacbits_info(code);
+    return 0;
+}
+
+/* Kurzform: width 8 = dacbits 8, width 16 = dacbits 16 */
 static int cmd_width(int argc, char **argv)
 {
-    if (argc < 2 || (atoi(argv[1]) != 8 && atoi(argv[1]) != 16)) { printf("Aufruf: width 8|16 (wirkt ab naechstem play)\n"); return 0; }
+    if (argc < 2 || (atoi(argv[1]) != 8 && atoi(argv[1]) != 16)) { printf("Aufruf: width 8|16 (Kurzform fuer dacbits 8|16; fuer 10/12/14 Bit: dacbits)\n"); return 0; }
     char why[96];
     if (!player_width_ok(atoi(argv[1]), why, sizeof why)) {
         printf("%d Bit auf diesem Board (%s) nicht moeglich: %s\n", atoi(argv[1]), player_board_name(), why);
         return 0;
     }
-    player_set_width(atoi(argv[1])); printf("width = %d Bit\n", player_get_width());
+    player_set_width(atoi(argv[1]));
+    print_dacbits_info(player_get_dacbits());
     return 0;
 }
 
@@ -324,7 +353,8 @@ void shell_init(void)
         { .command = "status",  .help = "Player-Status, Vorsprung, Underruns, DSP-Last",                 .func = cmd_status },
         { .command = "info",    .help = "WAV-Header + PARLIO-Plan anzeigen: info <datei.wav>",           .func = cmd_info },
         { .command = "gain",    .help = "Verstaerkung: gain auto | gain <0.01..4.0>",                    .func = cmd_gain },
-        { .command = "width",   .help = "Busbreite: width 8|16",                                         .func = cmd_width },
+        { .command = "dacbits", .help = "DAC-Bits wie im Streamer: dacbits 8|8in16|10|12|14|16",                .func = cmd_dacbits },
+        { .command = "width",   .help = "Kurzform fuer dacbits 8|16: width 8|16",                                .func = cmd_width },
         { .command = "cores",   .help = "Mischer auf 2 Cores: cores auto|1|2",                          .func = cmd_cores },
         { .command = "selftest",.help = "Benchmark + Pruefung Zwei-Core-Bitgleichheit (nicht waehrend play)", .func = cmd_selftest },
         { .command = "offset",  .help = "Offset-Binary: offset on|off",                                  .func = cmd_offset },

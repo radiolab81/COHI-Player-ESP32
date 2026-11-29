@@ -13,7 +13,8 @@ typedef struct {
     double   shift_hz;
     int      n;                   /* Interpolationsfaktor                  */
     uint32_t fs_out;              /* PARLIO-Takt                           */
-    int      bits;
+    int      bits;                /* PARLIO-Busbreite 8/16 */
+    int      dacbits;             /* Format-Code: 8, 816, 10, 12, 14, 16 */
     bool     exact, alias, nyquist_ok;
     uint64_t pos_iq, total_iq;    /* Position in aktueller Datei           */
     float    lead_ms;             /* Vorsprung des Schreibzeigers          */
@@ -40,7 +41,9 @@ void      player_stop(void);
 void      player_get_status(player_status_t *st);
 
 /* Einstellungen (width/offset/maxrate wirken ab dem naechsten play) */
-void      player_set_width(int bits);
+void      player_set_width(int bits);                     /* Kurzform fuer dacbits 8|16 */
+void      player_set_dacbits(int code);                   /* 8, 816 (8 in 16 Bit), 10, 12, 14, 16 wie "DAC Bits" im COHIRADIAStreamer */
+int       player_get_dacbits(void);
 void      player_set_cores(int c);                        /* 0 = auto, 1, 2 */
 int       player_get_cores(void);
 bool      player_width_ok(int bits, char *why, size_t n); /* Pins frei von SD/Konsole/Versorgung? */
@@ -48,7 +51,7 @@ const char *player_board_name(void);
 void      player_idle_pins(void);                         /* Pins sofort auf Stille (vor dem SD-Zugriff) */
 void      player_apply_directives(const char *text);      /* "#COHI"-Direktiven einer Playlist anwenden */
 esp_err_t player_selftest(void);                          /* Benchmark + Zwei-Core-Bitgleichheit */
-int       player_get_width(void);
+int       player_get_width(void);                         /* Busbreite 8|16 */
 void      player_set_offset(bool ob);
 bool      player_get_offset(void);
 void      player_set_gain(bool agc, float manual);      /* live */

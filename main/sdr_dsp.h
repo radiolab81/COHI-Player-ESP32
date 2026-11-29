@@ -17,7 +17,8 @@ extern "C" {
 #define SDR_LUT_SIZE    (1u << SDR_LUT_BITS)
 #define SDR_BLOCK_MAX   1024                /* max. I/Q-Samples pro sdr_dsp_process() */
 #define SDR_BB_FS       16384               /* Basisband-Vollaussteuerung (2^14)      */
-#define SDR_BB_LIM      11585               /* je Komponente: |z| <= SDR_BB_FS         */
+#define SDR_BB_LIM      11500               /* je Komponente. Garantiert (mit Rundung) |out| <= 2^(N-1)-1 fuer N >= 8:
+                                             * 32767*LIM*sqrt(2) + 2^(30-N-1) < 2^29  (N = 8: 535,0 M < 536,9 M) */
 #ifndef SDR_HB1_K
 #define SDR_HB1_K       6                   /* Halbband 1: 12 Stuetzstellen            */
 #endif
@@ -28,8 +29,10 @@ extern "C" {
 #define SDR_AGC_TARGET  0.5f                /* AGC-Ziel: Peak = 50 % Vollaussteuerung  */
 
 typedef struct {
-    int      bits;            /* 8 oder 16                                     */
-    bool     offset_binary;   /* true: Offset-Binary (Mitte = 0x80 / 0x8000)   */
+    int      bits;            /* Busbreite / Speicherformat: 8 = uint8, 16 = 16-Bit-Wort (int16/uint16)     */
+    int      dac_bits;        /* gueltige DAC-Bits N (8, 10, 12, 14, 16; 0 = wie bits). Ausgabe: Zweierkomplement,
+                               * UNTEN buendig, Vollaussteuerung +-(2^(N-1)-1) (wie COHIRADIAStreamer, "DAC Bits") */
+    bool     offset_binary;   /* true: +2^(N-1) addieren (Offset-Binary, Mitte = 2^(N-1))                  */
     int      hold;            /* Rampenlaenge: N/4 (HQ: 2 Halbbaender) bzw. N/2 (fast: 1 Halbband) */
     uint32_t phase_inc;       /* NCO: shift_hz / fs_out * 2^32                 */
     bool     fast;            /* nur 1 Halbband (fs >= SDR_FAST_FS_HZ; Bilder liegen >= 1,5*fs entfernt) */
@@ -40,7 +43,8 @@ typedef struct {
     uint32_t phase;
     int32_t  prevI, prevQ;    /* letzter 4fs-Basisbandwert (Rampe ueber Blockgrenzen) */
     int32_t  recipM;          /* 65536 / hold */
-    int      shift;           /* 30 - bits */
+    int      dac_bits;        /* wirksame DAC-Bits N */
+    int      shift;           /* 30 - N */
     /* Gain */
     bool     agc;
     float    manual_gain;     /* 1.0 = Eingangs-Vollaussteuerung -> DAC-Vollaussteuerung */
@@ -87,8 +91,8 @@ void  sdr_est_cycles(uint32_t fs, uint32_t fs_out, bool fast, double *filter_cps
 /* Zwei Cores: Anteil des Mischers, den der Filter-Core mitrechnet (0..0.5), damit beide gleich ausgelastet sind. */
 float sdr_est_split(uint32_t fs, uint32_t fs_out, bool fast);
 
-/* Wert fuer "Stille" im gewaehlten Format. */
-uint16_t sdr_silence_code(int bits, bool offset_binary);
+/* Wert fuer "Stille" bei N DAC-Bits: 0 (Zweierkomplement) bzw. 2^(N-1) (Offset-Binary). */
+uint16_t sdr_silence_code(int dac_bits, bool offset_binary);
 
 #ifdef __cplusplus
 }

@@ -32,7 +32,7 @@ sdr> stop
 sdr> status                     Position, Vorsprung, Underruns, DSP-Last, Gain
 sdr> info datei.wav             Header + gewählter PARLIO-Takt + Lastabschätzung
 sdr> gain auto | gain 0.5       AGC (Ziel 50 %) oder fester Gain (live)
-sdr> width 8|16   offset on|off   maxrate <MHz>   cores auto|1|2   (wirken ab dem nächsten play)
+sdr> dacbits 8|8in16|10|12|14|16   width 8|16   offset on|off   maxrate <MHz>   cores auto|1|2   (wirken ab dem nächsten play)
 sdr> selftest                   Benchmark (Takte/Sample) + Prüfung der Zwei-Core-Rechnung (nicht während play)
 sdr> mount / umount
 ```
@@ -76,8 +76,11 @@ info
 gain 
   Verstaerkung: gain auto | gain <0.01..4.0>
 
+dacbits 
+  DAC-Bits wie im Streamer: dacbits 8|8in16|10|12|14|16
+
 width 
-  Busbreite: width 8|16
+  Kurzform fuer dacbits 8|16: width 8|16
 
 cores 
   Mischer auf 2 Cores: cores auto|1|2
@@ -147,7 +150,8 @@ Der Dateiname, die Länge des Abbruchfensters und der Autoplay selbst lassen sic
 
 | Direktive | Wirkung |
 |---|---|
-| `width=8\|16` | Busbreite (wie `width`) |
+| `dacbits=8\|8in16\|10\|12\|14\|16` | DAC-Bits wie im Streamer (wie `dacbits`) |
+| `width=8\|16` | Kurzform für `dacbits=8\|16` (wie `width`) |
 | `offset=on\|off` | Offset-Binary-DAC (wie `offset`) |
 | `gain=auto\|0.01..4.0` | AGC bzw. fester Gain (wie `gain`) |
 | `maxrate=1..40` | max. PARLIO-Takt in MHz (wie `maxrate`) |
@@ -162,8 +166,8 @@ bleiben danach gesetzt, bis sie jemand per Konsole oder eine andere Playlist än
 **Ablauf nach dem Einschalten**
 
 1. Die Datenpins und der Takt werden **sofort** auf „Stille“ gelegt, noch vor dem SD-Zugriff (die ersten ca. 100 ms bis zum Start der Firmware
-   kann die Software nicht beeinflussen). Der Pegel entspricht dem Standardformat: mit `menuconfig → COHI-Player → Offset-Binary` liegt die Mitte
-   (0x80) an, sonst alles low. Die Playlist-Direktive `offset=` greift erst nach dem Lesen der Karte.
+   kann die Software nicht beeinflussen). Der Pegel entspricht dem Standardformat (`menuconfig → COHI-Player`: Standard-DAC-Bits und Offset-Binary): mit Offset-Binary liegt die Mitte
+   2^(N−1) an (z. B. 0x80 bei 8 Bit), sonst alles low. Die Playlist-Direktive `offset=` greift erst nach dem Lesen der Karte.
 2. SD mounten. Gibt es `autoplay.m3u`, folgt ein **Abbruchfenster** von 3 s: „Autoplay: Start in 3 s – beliebige Taste = abbrechen“.
    Beim Öffnen eines Terminals setzt die USB-UART-Brücke das Board meist zurück; so lässt sich der Autoplay dann sofort verhindern.
 3. Danach startet die Wiedergabe. Vom Einschalten bis zum ersten Ton vergehen etwa 3 bis 6 s.
@@ -189,10 +193,39 @@ Rückmeldung gibt es bisher nur über die UART-Meldungen.
 2. **Rate wählen** (`sdr_plan.c`), siehe nächster Abschnitt.
 3. **DSP** (`sdr_dsp.c`), pro I/Q-Sample der Datei:
    Gain/AGC → Halbband-Interpolator ×2 → (HQ: zweites Halbband ×2) → lineare Rampe ×(N/4 bzw. N/2)
-   → **LUT-NCO** (4096 Einträge, 32-Bit-Phasenakkumulator) → `I·cos − Q·sin` → 8/16 Bit.
+   → **LUT-NCO** (4096 Einträge, 32-Bit-Phasenakkumulator) → `I·cos − Q·sin` → N-Bit-Wert (`dacbits`, siehe unten).
 4. **Ausgabe** in einen 8-MB-Loop-Ring im PSRAM, den PARLIO per DMA endlos liest (wie im bisherigen Projekt).
 5. **Dateiwechsel**: gleiche Rate → nahtlos, nur das Phaseninkrement ändert sich (der Träger bleibt phasenstetig);
    andere Rate → Rest wird ausgespielt, PARLIO startet kurz neu.
+
+## DAC-Bits (`dacbits`) – Anpassung an 8-, 10-, 12-, 14- und 16-Bit-DACs
+
+Der Player verwendet dieselben Formate wie die Sendesoftware (COHIRADIAStreamer, Auswahlfeld „DAC Bits“), eine bereits vorhandene Verdrahtung gilt daher unverändert:
+
+| `dacbits` | PARLIO-Bus | Wortformat | Vollaussteuerung |
+|---|---|---|---|
+| `8` | 8 Bit (SD0…SD7) | Bytes (`uint8`) | ±127 |
+| `8in16` (auch `816`) | 16 Bit (SD0…SD15) | 8-Bit-Pegel im 16-Bit-Wort (`int16`) | ±127 |
+| `10` | 16 Bit | `int16`, nutzbar Bits 0…9 | ±511 |
+| `12` | 16 Bit | `int16`, nutzbar Bits 0…11 | ±2047 |
+| `14` | 16 Bit | `int16`, nutzbar Bits 0…13 | ±8191 |
+| `16` | 16 Bit | `int16` | ±32767 |
+
+* **Ausrichtung: unten bündig, Zweierkomplement** (wie im Streamer): DAC-Bit 0 hängt an SD0, DAC-Bit N−1 an SD(N−1). Die Bits darüber sind
+  Vorzeichenerweiterung und gehören nicht an den DAC. Ein 12-Bit-DAC an SD0…SD11 sieht also Werte von −2047…+2047.
+* **Skalierung:** Der Mischer rundet direkt auf N Bit (`shift = 30 − N`). Das kostet **keine zusätzliche Rechenzeit**; Gain und AGC beziehen sich auf die
+  Vollaussteuerung ±(2^(N−1) − 1) (AGC-Ziel 50 %). Es wird gerundet, nicht abgeschnitten.
+* **Offset:** Standard aus (Zweierkomplement, wie die 16-Bit-Zweige des Streamers). `offset on` addiert 2^(N−1) (Offset-Binary, Wertebereich 1…2^N − 1,
+  Mitte = 2^(N−1)); anders als im Streamer, wo `offset` nur im 8-Bit-Zweig wirkt, gilt es hier für alle Formate.
+* **Einstellen:** Konsole `dacbits 12`, Playlist-Direktive `#COHI dacbits=12`, `menuconfig → COHI-Player → Standard-DAC-Bits` (bestimmt auch, welche Pins ab dem
+  Einschalten auf Stille liegen: bei 8 nur SD0…SD7, sonst SD0…SD15). `width 8|16` bleibt als Kurzform für `dacbits 8|16` erhalten, bestehende
+  Playlists und Gewohnheiten laufen weiter. Die Einstellung wirkt ab dem nächsten `play` und bleibt während einer Wiedergabe (auch über Dateiwechsel in
+  einer Kette) fest. Im Player ist der Standard 8; im Streamer ist es 10.
+* **Boards:** Alle Formate außer `8` brauchen den 16-Bit-Bus. Auf WIFI6-POE-ETH und Module-DEV-KIT (GPIO45, siehe unten) werden sie mit einer Meldung abgelehnt.
+* **Last und Speicher:** Die Rechenzeit des Mischers ist unabhängig vom Format; ein 16-Bit-Wort verdoppelt aber den Datenstrom im PSRAM-Ring.
+* **Übersteuerung:** Die Basisband-Klemmung (±11500 je Komponente) garantiert, dass die Ausgabe selbst bei voller Übersteuerung nie über ±(2^(N−1) − 1)
+  läuft, also kein Vorzeichenkippen am Rand. Geprüft in `test/test_dacbits.py` (N = 8, 10, 12, 14, 16).
+
 
 ##  „immer 4·fs durch sdr_plan ? - Automatische Wahl des Resampling durch den ESP32 ! “
 
@@ -286,7 +319,7 @@ es wird nie Altmaterial abgespielt. `status` zeigt Vorsprung und Underruns.
 * SD (SDMMC Slot 0, 4 Bit): D0–D3 = GPIO 39–42, CLK = 43, CMD = 44; Pull-ups an LDO_VO4 → **on-chip-LDO Kanal 4** wird im Code aktiviert.
 * **GPIO45 ist auf allen fünf geprüften Boards (ETH, NANO, WIFI6-DEV-KIT, WIFI6-POE-ETH, Module-DEV-KIT) das Gate des P-FETs
   der SD-Kartenversorgung** (10 k nach GND = Karte AN, High = Karte AUS). Er darf deshalb **kein PARLIO-Pin** sein, sonst würde der
-  Datenstrom die Karte ein-/ausschalten. Der Code schaltet GPIO45 beim Mounten explizit auf „AN“ und lehnt `width`/`play` ab,
+  Datenstrom die Karte ein-/ausschalten. Der Code schaltet GPIO45 beim Mounten explizit auf „AN“ und lehnt `width`/`dacbits`/`play` ab,
   wenn ein PARLIO-Pin auf GPIO45, GPIO39–44 oder der Konsole (GPIO37/38) läge.
 * Konsequenz für die Header aus `parlioSDR`:
 
@@ -295,8 +328,8 @@ es wird nie Altmaterial abgespielt. `status` zeigt Vorsprung und Underruns.
 | ETH | kein GPIO45 | unverändert |
 | NANO | **SD3 = GPIO45** (schon im 8-Bit-Betrieb) | **SD3 = GPIO0** (Header P2 Pin 6) |
 | WIFI6-DEV-KIT | SD15 = GPIO45 (nur 16 Bit) | SD15 = GPIO46 (Header P6 Pin 36) |
-| WIFI6-POE-ETH | SD15 = GPIO45 (nur 16 Bit) | unverändert, `width 16` wird abgelehnt (8 Bit ok) |
-| Module-DEV-KIT | SD8 = GPIO45 (nur 16 Bit) | unverändert, `width 16` wird abgelehnt (8 Bit ok) |
+| WIFI6-POE-ETH | SD15 = GPIO45 (nur 16 Bit) | unverändert, 16-Bit-Bus wird abgelehnt (`width 16`, `dacbits` ≠ 8); `dacbits 8` ok) |
+| Module-DEV-KIT | SD8 = GPIO45 (nur 16 Bit) | unverändert, 16-Bit-Bus wird abgelehnt (`width 16`, `dacbits` ≠ 8); `dacbits 8` ok) |
 
   Die Ersatzpins GPIO0 (NANO) und GPIO46 (WIFI6-DEV-KIT) liegen laut Schaltplan am Header und sind sonst nicht belegt;
   bitte vor dem ersten Einsatz gegen das genau verwendete Board/Rev. prüfen. Für POE-ETH und Module-DEV-KIT wurde kein Ersatzpin verifiziert.
@@ -320,6 +353,7 @@ python3 test/make_test_wav.py          # Cohiradia-ähnliche WAVs mit auxi + Fol
 gcc -O3 -o test/host_dsp test/host_dsp.c main/sdr_dsp.c -lm
 python3 test/analyze.py                # FFT: Träger, Bilder, Spiegel, Spurs
 python3 test/test_len.py               # Ausgabelänge = n·N für alle Modi
+python3 test/test_dacbits.py           # DAC-Bits 8/8in16/10/12/14/16: Skalierung, Ausrichtung, Offset, Rundung, Übersteuerung
 gcc -O2 -o test/host_split test/host_split.c main/sdr_dsp.c -lm && ./test/host_split   # 2-Core-Aufteilung bit-identisch
 gcc -o test/host_table test/host_table.c main/sdr_plan.c main/sdr_dsp.c -lm && ./test/host_table   # Lasttabelle
 gcc -o test/host_bigfile test/host_bigfile.c main/wav_info.c && ./test/host_bigfile [datei.wav ...]   # Dateigröße >= 2 GiB (32-Bit-off_t)

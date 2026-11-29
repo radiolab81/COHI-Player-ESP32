@@ -1,6 +1,6 @@
 /*
  * COHI-Player-ESP32 - Cohiradia-WAV von SD-Karte -> HF ueber PARLIO (Waveshare ESP32-P4)
- * Bedienung ueber die serielle Konsole: ls, cd, pwd, play, stop, status ...c
+ * Bedienung ueber die serielle Konsole: ls, cd, pwd, play, stop, status ...
  * Autoplay: /autoplay.m3u auf der SD-Karte wird beim Einschalten ohne Konsolenaktion abgespielt (autoplay.h).
  */
 #include <stdio.h>

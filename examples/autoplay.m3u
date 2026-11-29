@@ -1,7 +1,8 @@
 #EXTM3U
 # Beispiel fuer die Autoplay-Playlist: auf die SD-Karte ins Wurzelverzeichnis als "autoplay.m3u" kopieren.
-# Einstellungen (wirken wie die gleichnamigen Konsolenbefehle; Rangfolge: Firmware-Standard < Playlist < Konsole):
-#COHI width=8 offset=on gain=auto maxrate=10 cores=auto
+# Einstellungen (wirken wie die gleichnamigen Konsolenbefehle; Rangfolge: Firmware-Standard < Playlist < Konsole).
+# dacbits: 8, 8in16, 10, 12, 14 oder 16 wie "DAC Bits" im COHIRADIAStreamer ("width=8|16" ist die Kurzform):
+#COHI dacbits=8 offset=on gain=auto maxrate=10 cores=auto
 # Nur ein Durchlauf statt Endlosschleife? Dann die naechste Zeile einkommentieren (als "#COHI once"):
 # #COHI once
 

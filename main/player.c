@@ -112,20 +112,29 @@ typedef struct {
 
 /* ---- Zustand ------------------------------------------------------------ */
 static struct {
-    int      width;
+    int      dacbits;        /* Format-Code: 8, 816 (8 in 16), 10, 12, 14, 16 */
     bool     offset;
     bool     agc;
     float    manual_gain;
     uint32_t maxrate;
     int      cores;          /* 0 = auto, 1, 2 */
 } s_set = {
+#ifdef CONFIG_COHI_DEFAULT_DACBITS
+    CONFIG_COHI_DEFAULT_DACBITS,
+#else
     8,
+#endif
 #ifdef CONFIG_COHI_DEFAULT_OFFSET_BINARY
     true,
 #else
     false,
 #endif
     true, 0.5f, DEFAULT_MAXRATE_HZ, 0 };
+
+/* Format-Hilfen: ungueltige Werte (z. B. aus menuconfig) fallen auf 8 zurueck */
+static int sane_code(int c) { return (c == 8 || c == 816 || c == 10 || c == 12 || c == 14 || c == 16) ? c : 8; }
+static int bus_of(int code) { return cohi_dacbits_bus(sane_code(code)); }          /* PARLIO-Busbreite 8/16 */
+static int eff_of(int code) { return cohi_dacbits_effective(sane_code(code)); }    /* wirksame DAC-Bits N */
 
 static out_t            o;
 static uint8_t         *s_ring_mem;            /* einmalig 8 MiB PSRAM */
@@ -206,13 +215,13 @@ static void out_close(void)
     o.dma_started = false;
 }
 
-static esp_err_t out_open(const sdr_plan_t *pl, int bits, bool offset_binary)
+static esp_err_t out_open(const sdr_plan_t *pl, int bits, int dac_bits, bool offset_binary)
 {
     out_close();
     o.bits = bits;
     o.bps = bits / 8;
     o.fs_out = pl->fs_out;
-    o.silence = sdr_silence_code(bits, offset_binary);
+    o.silence = sdr_silence_code(dac_bits, offset_binary);        /* bits = Busbreite, dac_bits = wirksame DAC-Bits */
 
     uint64_t want = (uint64_t)pl->fs_out * o.bps * RING_TIME_MS / 1000;
     if (want > RING_MAX_BYTES) want = RING_MAX_BYTES;
@@ -430,14 +439,14 @@ static void reader_task(void *arg)
 }
 
 /* ---- DSP-Task ----------------------------------------------------------- */
-typedef struct { const wav_info_t *i; const char *path; const sdr_plan_t *pl; int bits; } st_file_t;
+typedef struct { const wav_info_t *i; const char *path; const sdr_plan_t *pl; int bits; int dacbits; } st_file_t;
 static void st_file(player_status_t *s, void *a)
 {
     st_file_t *f = a;
     strlcpy(s->file, f->path, sizeof s->file);
     strlcpy(s->next, f->i->next_name, sizeof s->next);
     s->fs = f->i->sample_rate; s->shift_hz = f->i->shift_hz;
-    s->n = f->pl->n; s->fs_out = f->pl->fs_out; s->bits = f->bits;
+    s->n = f->pl->n; s->fs_out = f->pl->fs_out; s->bits = f->bits; s->dacbits = f->dacbits;
     s->exact = f->pl->exact; s->alias = f->pl->alias; s->nyquist_ok = f->pl->nyquist_ok;
     s->pos_iq = 0; s->total_iq = f->i->data_bytes / 4;
     s->files_played++;
@@ -466,6 +475,8 @@ static void dsp_task(void *arg)
     int64_t last_rest = esp_timer_get_time();
     const uint32_t cpu_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ;
     bool natural_end = false;
+    const int sess_code = sane_code(s_set.dacbits);      /* beim Sitzungsstart eingefroren: Format und Offset aendern sich nicht mitten in der Kette */
+    const bool sess_offset = s_set.offset;
     bool skip_file = false;          /* Datei nicht spielbar (Rate): Datenbloecke bis zur naechsten Datei verwerfen */
     bool session_first = true;       /* erste Datei einer Sitzung: Ausgang immer sauber neu starten */
     bool use2 = false;               /* Mischer auf zwei Cores */
@@ -490,17 +501,18 @@ static void dsp_task(void *arg)
                 skip_file = true;
                 continue;
             }
-            const int bits = s_set.width;
+            const int bits = cohi_dacbits_bus(sess_code);        /* PARLIO-Busbreite */
+            const int dacb = cohi_dacbits_effective(sess_code);  /* wirksame DAC-Bits */
             bool need_open = session_first || !o.unit || o.fs_out != pl.fs_out || o.bits != bits;
             session_first = false;
             if (need_open) {
                 if (o.unit && o.dma_started) { drain_and_wait(); }
                 if (s_stop) break;
-                if (out_open(&pl, bits, s_set.offset) != ESP_OK) { s_stop = true; break; }
+                if (out_open(&pl, bits, dacb, sess_offset) != ESP_OK) { s_stop = true; break; }
             }
             if (!dsp_valid || dsp_fs != m->info.sample_rate || dsp_n != pl.n || need_open) {
                 const bool fast = m->info.sample_rate >= SDR_FAST_FS_HZ;
-                sdr_dsp_cfg_t c = { .bits = bits, .offset_binary = s_set.offset, .hold = fast ? pl.n / 2 : pl.n / 4,
+                sdr_dsp_cfg_t c = { .bits = bits, .dac_bits = dacb, .offset_binary = sess_offset, .hold = fast ? pl.n / 2 : pl.n / 4,
                                     .phase_inc = sdr_phase_inc(shift, pl.fs_out),
                                     .fast = fast };
                 s_dsp->agc = s_set.agc; s_dsp->manual_gain = s_set.manual_gain;
@@ -519,14 +531,14 @@ static void dsp_task(void *arg)
                 s_stage_bytes = s_stage ? need : 0;
                 if (!s_stage) { ESP_LOGE(TAG, "kein Speicher fuer Stage"); s_stop = true; break; }
             }
-            st_file_t sf = { &m->info, m->path, &pl, bits };
+            st_file_t sf = { &m->info, m->path, &pl, bits, sess_code };
             status_update(st_file, &sf);
 
             ESP_LOGI(TAG, "%s", m->path);
-            ESP_LOGI(TAG, "  fs=%u Hz, Shift=%.3f kHz (%s), N=%d -> PARLIO %.3f MHz, %d Bit%s",
+            ESP_LOGI(TAG, "  fs=%u Hz, Shift=%.3f kHz (%s), N=%d -> PARLIO %.3f MHz, %d-Bit-Bus, dacbits=%s%s",
                      (unsigned)m->info.sample_rate, shift / 1e3,
                      m->info.shift_from_name ? "Dateiname" : (m->info.shift_from_auxi ? "auxi" : "manuell/unbekannt"),
-                     pl.n, pl.fs_out / 1e6, bits, pl.exact ? ", exakter Teiler" : ", BRUCHTEILER (Jitter, Rate evtl. ungenau!)");
+                     pl.n, pl.fs_out / 1e6, bits, cohi_dacbits_name(sess_code), pl.exact ? ", exakter Teiler" : ", BRUCHTEILER (Jitter, Rate evtl. ungenau!)");
             if (pl.alias)
                 ESP_LOGW(TAG, "  ACHTUNG: Fs_out < 2*fmax - Nutzsignal liegt nur als Bild/Alias vor (Alias-Frequenz %.3f MHz); Bandpass noetig",
                          pl.alias_hz / 1e6);
@@ -714,8 +726,9 @@ esp_err_t player_play(const char *abs_path, double shift_override_hz, bool loop)
         if (s_pl.n != 1) { xSemaphoreGive(s_lock); return ESP_ERR_NO_MEM; }
     }
 
-    if (!player_width_ok(s_set.width, why, sizeof why)) {
-        printf("Fehler: %d Bit auf diesem Board nicht moeglich: %s\n", s_set.width, why);
+    if (!player_width_ok(bus_of(s_set.dacbits), why, sizeof why)) {
+        printf("Fehler: dacbits=%s braucht einen %d-Bit-Bus - auf diesem Board nicht moeglich: %s\n",
+               cohi_dacbits_name(sane_code(s_set.dacbits)), bus_of(s_set.dacbits), why);
         playlist_free(&s_pl);
         xSemaphoreGive(s_lock);
         return ESP_ERR_NOT_SUPPORTED;
@@ -762,10 +775,12 @@ void player_get_status(player_status_t *st)
     if (st->playing && s_evt && (xEventGroupGetBits(s_evt) & EVT_DSP_DONE)) st->playing = false;
 }
 
-void player_set_width(int bits)        { s_set.width = (bits == 16) ? 16 : 8; }
+void player_set_width(int bits)        { s_set.dacbits = (bits == 16) ? 16 : 8; }          /* Kurzform fuer dacbits 8|16 */
+void player_set_dacbits(int code)      { s_set.dacbits = sane_code(code); }
+int  player_get_dacbits(void)          { return sane_code(s_set.dacbits); }
 void player_set_cores(int c)           { s_set.cores = (c == 1 || c == 2) ? c : 0; }
 int  player_get_cores(void)            { return s_set.cores; }
-int  player_get_width(void)            { return s_set.width; }
+int  player_get_width(void)            { return bus_of(s_set.dacbits); }
 void player_set_offset(bool ob)        { s_set.offset = ob; }
 bool player_get_offset(void)           { return s_set.offset; }
 void player_set_gain(bool agc, float g)
@@ -881,9 +896,9 @@ esp_err_t player_selftest(void)
  * schwebenden Eingaengen haengt.  Pegel: Stillecode des Standardformats (menuconfig: Offset-Binary). */
 void player_idle_pins(void)
 {
-    const int bits = s_set.width;
+    const int bits = bus_of(s_set.dacbits);
     if (!player_width_ok(bits, NULL, 0)) return;
-    const uint16_t sil = sdr_silence_code(bits, s_set.offset);
+    const uint16_t sil = sdr_silence_code(eff_of(s_set.dacbits), s_set.offset);
     for (int i = 0; i < bits; i++) {
         gpio_reset_pin((gpio_num_t)k_pins[i]);
         gpio_set_direction((gpio_num_t)k_pins[i], GPIO_MODE_OUTPUT);
@@ -902,10 +917,11 @@ void player_apply_directives(const char *text)
     cohi_cfg_parse(&c, text);
     for (int i = 0; i < c.nwarn && i < COHI_MAX_WARN; i++) printf("Playlist-Direktive: %s\n", c.warn[i]);
     if (c.nwarn > COHI_MAX_WARN) printf("Playlist-Direktive: %d weitere Warnungen\n", c.nwarn - COHI_MAX_WARN);
-    if (c.has_width) {
+    if (c.has_dacbits) {
         char why[96];
-        if (player_width_ok(c.width, why, sizeof why)) s_set.width = c.width;
-        else printf("Playlist-Direktive width=%d nicht moeglich: %s\n", c.width, why);
+        if (player_width_ok(cohi_dacbits_bus(c.dacbits), why, sizeof why)) s_set.dacbits = c.dacbits;
+        else printf("Playlist-Direktive dacbits=%s braucht einen %d-Bit-Bus - nicht moeglich: %s\n",
+                    cohi_dacbits_name(c.dacbits), cohi_dacbits_bus(c.dacbits), why);
     }
     if (c.has_offset) s_set.offset = c.offset;
     if (c.has_gain) player_set_gain(c.agc, c.agc ? 0 : c.gain);
