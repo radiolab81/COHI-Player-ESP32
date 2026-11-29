@@ -328,8 +328,8 @@ es wird nie Altmaterial abgespielt. `status` zeigt Vorsprung und Underruns.
 | ETH | kein GPIO45 | unverändert |
 | NANO | **SD3 = GPIO45** (schon im 8-Bit-Betrieb) | **SD3 = GPIO0** (Header P2 Pin 6) |
 | WIFI6-DEV-KIT | SD15 = GPIO45 (nur 16 Bit) | SD15 = GPIO46 (Header P6 Pin 36) |
-| WIFI6-POE-ETH | SD15 = GPIO45 (nur 16 Bit) | unverändert, 16-Bit-Bus wird abgelehnt (`width 16`, `dacbits` ≠ 8); `dacbits 8` ok) |
-| Module-DEV-KIT | SD8 = GPIO45 (nur 16 Bit) | unverändert, 16-Bit-Bus wird abgelehnt (`width 16`, `dacbits` ≠ 8); `dacbits 8` ok) |
+| WIFI6-POE-ETH | SD15 = GPIO45 (nur 16 Bit) | unverändert, 16-Bit-Bus wird abgelehnt (`width 16`, `dacbits` ≠ 8); `dacbits 8` ok |
+| Module-DEV-KIT | SD8 = GPIO45 (nur 16 Bit) | unverändert, 16-Bit-Bus wird abgelehnt (`width 16`, `dacbits` ≠ 8); `dacbits 8` ok |
 
   Die Ersatzpins GPIO0 (NANO) und GPIO46 (WIFI6-DEV-KIT) liegen laut Schaltplan am Header und sind sonst nicht belegt;
   bitte vor dem ersten Einsatz gegen das genau verwendete Board/Rev. prüfen. Für POE-ETH und Module-DEV-KIT wurde kein Ersatzpin verifiziert.
